@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>The Football Guesser - Connected</title>
+    <style>
+        :root { --primary: #1a1a2e; --secondary: #16213e; --accent: #0f3460; --highlight: #e94560; --text: #ffffff; }
+        body { font-family: 'Segoe UI', sans-serif; background: var(--primary); color: var(--text); display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 100vh; margin: 0; }
+        .container { background: var(--secondary); padding: 2rem; border-radius: 15px; max-width: 600px; width: 90%; text-align: center; box-shadow: 0 10px 30px rgba(0,0,0,0.5); }
+        .btn { padding: 15px 30px; font-size: 1.1rem; border: none; border-radius: 8px; cursor: pointer; font-weight: bold; margin: 5px; color: white; transition: 0.2s; }
+        .btn-yes { background: #2ecc71; } .btn-no { background: #e74c3c; } .btn-action { background: var(--highlight); width: 100%; }
+        .hidden { display: none; }
+        input, select { padding: 10px; border-radius: 5px; border: 1px solid #444; background: #222; color: white; width: 90%; margin-bottom: 10px; }
+        .loader { border: 4px solid #f3f3f3; border-top: 4px solid var(--highlight); border-radius: 50%; width: 30px; height: 30px; animation: spin 1s linear infinite; margin: 20px auto; }
+        @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+    </style>
+</head>
+<body>
+
+    <div class="container" id="start-screen">
+        <h1>⚽ The Football Guesser</h1>
+        <p>Connected to your Google Sheet Database.</p>
+        <div id="loading-msg">Loading Players...</div>
+        <div class="loader" id="loader"></div>
+        <button class="btn btn-action hidden" id="start-btn" onclick="startGame()">START GAME</button>
+        <p id="error-msg" style="color: #e74c3c; font-size: 0.9rem;"></p>
+    </div>
+
+    <div class="container hidden" id="game-screen">
+        <div style="text-align: left; font-size: 0.9rem; color: #888;">
+            Question <span id="q-number">1</span>/20 | Candidates: <span id="count">--</span>
+        </div>
+        <h2 id="question-text" style="min-height: 80px; display:flex; align-items:center; justify-content:center;">...</h2>
+        <div id="btn-container">
+            <button class="btn btn-yes" onclick="answer(true)">YES</button>
+            <button class="btn btn-no" onclick="answer(false)">NO</button>
+        </div>
+    </div>
+
+    <div class="container hidden" id="end-screen">
+        <h1 id="result-title"></h1>
+        <div id="result-content"></div>
+        <br>
+        <button class="btn btn-action" onclick="location.reload()">PLAY AGAIN</button>
+        <br><br>
+        <button class="btn" style="background: #444;" onclick="showCorrectionUI()">That's Wrong! (Teach Me)</button>
+    </div>
+
+    <div class="container hidden" id="correction-screen">
+        <h2>I'm sorry! Who was it?</h2>
+        <input type="text" id="correct-name" placeholder="Player Name (e.g. Dilane Bakwa)">
+        <select id="correct-league">
+            <option value="Premier League">Premier League</option>
+            <option value="La Liga">La Liga</option>
+            <option value="Serie A">Serie A</option>
+            <option value="Bundesliga">Bundesliga</option>
+            <option value="Ligue 1">Ligue 1</option>
+            <option value="Other">Other</option>
+        </select>
+        <button class="btn btn-action" onclick="submitCorrection()">UPDATE DATABASE</button>
+        <button class="btn" style="background: transparent; border: 1px solid #666;" onclick="location.reload()">Cancel</button>
+    </div>
+
+    <script>
+        // ==========================================
+        // ⚙️ CONFIGURATION (PASTE YOUR LINKS HERE)
+        // ==========================================
+        
+        // 1. File > Share > Publish to Web > Select "Sheet1" > Select "CSV" > Copy Link
+        const GOOGLE_SHEET_CSV_URL = "https://api.allorigins.win/raw?url=https://docs.google.com/spreadsheets/d/e/2PACX-1vSZZavdexK5DVS6iXtwmoSCUondLNMNjP-rXxwhgwIMkKiZAGCU1oLmhE-FE7IGdiB-TqEnvfizGdFk/pub?output=csv"; 
+
+        // 2. Create a Google Form with fields: Name, League, Club, Position.
+        // Get the "Pre-filled Link" and replace the answers with variables.
+        const GOOGLE_FORM_URL = "YOUR_GOOGLE_FORM_LINK_HERE"; 
+
+        // ==========================================
+
+        let players = [];
+        let candidates = [];
+        let questionCount = 0;
+        
+        // 1. FETCH DATA ON LOAD
+        window.onload = async function() {
+            try {
+                // If user hasn't set the link yet, use a dummy backup for demo
+                if(GOOGLE_SHEET_CSV_URL.includes("YOUR_GOOGLE")) {
+                    throw new Error("⚠️ Please edit the HTML file and paste your Google Sheet CSV link.");
+                }
+
+                const response = await fetch(GOOGLE_SHEET_CSV_URL);
+                const data = await response.text();
+                players = csvToJson(data);
+                candidates = [...players];
+                
+                document.getElementById("loader").classList.add("hidden");
+                document.getElementById("loading-msg").innerText = `Database Loaded: ${players.length} Players`;
+                document.getElementById("start-btn").classList.remove("hidden");
+            } catch (err) {
+                document.getElementById("loader").classList.add("hidden");
+                document.getElementById("error-msg").innerText = err.message;
+                // Fallback for testing if no link provided
+                players = mockData(); 
+                candidates = [...players];
+                document.getElementById("start-btn").classList.remove("hidden");
+                document.getElementById("loading-msg").innerText = "Mode: Offline / Mock Data";
+            }
+        };
+
+        // 2. CSV PARSER (Now with Anti-Ghost Protection)
+        function csvToJson(csv) {
+            // Split lines by "Enter" (handles Windows & Mac formats)
+            const lines = csv.split(/\r?\n/); 
+            
+            // CLEAN THE HEADERS: Remove the invisible "BOM" character and quotes
+            const headers = lines[0].split(',').map(h => 
+                h.replace(/^[\uFEFF\s]+/, '') // <--- THIS LINE KILLS THE GHOST
+                 .replace(/["']/g, '')        // Removes quotes
+                 .trim()
+                 .toLowerCase()
+            );
+
+            console.log("Detected Headers:", headers); // Check console to see if 'name' is clean now
+
+            return lines.slice(1).map(line => {
+                if (!line.trim()) return null; // Skip empty lines
+
+                const values = line.split(',');
+                let obj = {};
+                
+                headers.forEach((h, i) => {
+                    let val = values[i] ? values[i].trim() : "";
+                    val = val.replace(/^"|"$/g, ''); // Clean quotes from values
+                    obj[h] = val;
+                });
+                
+                // DATA CLEANING
+                if(obj.active) obj.active = (obj.active.toLowerCase() === 'true' || obj.active === '1');
+                
+                return obj;
+            }).filter(p => p && p.name); // Only keep valid rows
+        }
+
+        // 3. GAME LOGIC
+        const QUESTIONS = [
+            { text: "Is the player currently ACTIVE?", key: "active", val: true },
+            { text: "Does he play in the PREMIER LEAGUE?", key: "league", val: "Premier League" },
+            { text: "Does he play in LA LIGA?", key: "league", val: "La Liga" },
+            { text: "Does he play in SERIE A?", key: "league", val: "Serie A" },
+            { text: "Is he from a BIG 5 NATION (Eng, Fra, Esp, Ger, Ita)?", logic: (p) => ["England","France","Spain","Germany","Italy"].includes(p.nation) },
+            { text: "Is he a MIDFIELDER?", key: "pos", val: "Midfielder" },
+            { text: "Is he a FORWARD?", key: "pos", val: "Forward" },
+            { text: "Does he play for a 'Giant' club (Big 6, Big 2, etc.)?", logic: (p) => ["Big 6", "Big 2", "Seven Sisters", "Bayern", "Big 4"].includes(p.club_tier) }
+        ];
+
+        let currentQIndex = -1;
+
+        function startGame() {
+            document.getElementById("start-screen").classList.add("hidden");
+            document.getElementById("game-screen").classList.remove("hidden");
+            nextQuestion();
+        }
+
+        function nextQuestion() {
+            // Win/Loss Checks
+            if (candidates.length === 1) return endGame(true, candidates[0]);
+            if (candidates.length === 0) return endGame(false, null);
+            if (questionCount >= 20) return endGame(false, null);
+
+            // Simple Logic: Iterate through question list
+            // In a real advanced AI, this would calculate 'Information Gain' (Entropy)
+            currentQIndex++;
+            if(currentQIndex >= QUESTIONS.length) return endGame(true, candidates[0]); // Guess best fit
+
+            let q = QUESTIONS[currentQIndex];
+            questionCount++;
+            
+            document.getElementById("q-number").innerText = questionCount;
+            document.getElementById("count").innerText = candidates.length;
+            document.getElementById("question-text").innerText = q.text;
+        }
+
+        function answer(isYes) {
+            let q = QUESTIONS[currentQIndex];
+            candidates = candidates.filter(p => {
+                let match = q.logic ? q.logic(p) : (p[q.key] === q.val);
+                return isYes ? match : !match;
+            });
+            nextQuestion();
+        }
+
+        function endGame(won, player) {
+            document.getElementById("game-screen").classList.add("hidden");
+            document.getElementById("end-screen").classList.remove("hidden");
+            let title = document.getElementById("result-title");
+            let content = document.getElementById("result-content");
+
+            if (won && player) {
+                title.innerText = "🏆 I FOUND HIM!";
+                content.innerHTML = `<h3>${player.name}</h3><p>${player.club} | ${player.league}</p>`;
+            } else {
+                title.innerText = "❌ I FAILED";
+                content.innerHTML = "<p>You stumped me.</p>";
+            }
+        }
+
+        // 4. LEARNING / CORRECTION
+        function showCorrectionUI() {
+            document.getElementById("end-screen").classList.add("hidden");
+            document.getElementById("correction-screen").classList.remove("hidden");
+        }
+
+        function submitCorrection() {
+            let name = document.getElementById("correct-name").value;
+            let league = document.getElementById("correct-league").value;
+            
+            if(!name) return alert("Please enter a name.");
+
+            // Since we can't write to CSV directly from client-side JS:
+            // We open a pre-filled Google Form so the user can "Submit" the data to the Sheet.
+            if(GOOGLE_FORM_URL.includes("YOUR_GOOGLE")) {
+                alert("Simulated Update: I have learned " + name + " for this session!");
+            } else {
+                // Redirect to the form
+                let finalUrl = `${GOOGLE_FORM_URL}?entry.123456=${name}&entry.789012=${league}`; 
+                window.open(finalUrl, '_blank');
+            }
+            location.reload();
+        }
+
+        // MOCK DATA (Backup if CSV fails)
+        function mockData() {
+            return [
+                {name: "Dilane Bakwa", active: true, league: "Premier League", club_tier: "Rest", club: "Nottingham Forest", nation: "France", pos: "Forward"},
+                {name: "Erling Haaland", active: true, league: "Premier League", club_tier: "Big 6", club: "Man City", nation: "Other", pos: "Forward"},
+                {name: "Jude Bellingham", active: true, league: "La Liga", club_tier: "Big 2", club: "Real Madrid", nation: "England", pos: "Midfielder"}
+            ];
+        }
+    </script>
+</body>
+</html>
